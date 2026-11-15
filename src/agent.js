@@ -123,29 +123,110 @@ const TOOL_FNS = {
   ssh_exec, deploy_site, tail_logs
 };
 
-export async function runAgent({ messages, model, apiKey, systemExtra = "", onToken, onReasoning, enableTools = true }) {
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const RETRY_DELAYS_MS = [1500, 3000, 6000];
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Sanitiza o histórico de mensagens garantindo que inicie em 'user'
+ * e que todo bloco assistant.tool_calls possua respostas 'tool' correspondentes.
+ */
+export function sanitizeMessages(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+
+  const firstUserIdx = messages.findIndex(m => m && m.role === 'user');
+  if (firstUserIdx === -1) return [];
+
+  const sliced = messages.slice(firstUserIdx);
+  const result = [];
+  let i = 0;
+
+  while (i < sliced.length) {
+    const msg = sliced[i];
+    if (!msg || !msg.role) {
+      i++;
+      continue;
+    }
+
+    // Remove mensagens 'tool' órfãs fora de um bloco assistant.tool_calls
+    if (msg.role === 'tool') {
+      i++;
+      continue;
+    }
+
+    const copy = { ...msg };
+    if (Array.isArray(copy.tool_calls)) {
+      copy.tool_calls = copy.tool_calls.filter(Boolean).map((tc, idx) => ({
+        ...tc,
+        id: tc.id || `call_sanitized_${i}_${idx}`
+      }));
+      if (copy.tool_calls.length === 0) {
+        delete copy.tool_calls;
+      }
+    }
+
+    if (copy.role === 'assistant' && copy.tool_calls && copy.tool_calls.length > 0) {
+      if (!copy.content) copy.content = null;
+      result.push(copy);
+
+      const expectedOrder = copy.tool_calls.map(tc => tc.id);
+      const expectedSet = new Set(expectedOrder);
+      const matched = new Map();
+
+      let j = i + 1;
+      while (j < sliced.length && sliced[j]?.role === 'tool') {
+        const tMsg = sliced[j];
+        const tid = tMsg.tool_call_id;
+        if (tid && expectedSet.has(tid) && !matched.has(tid)) {
+          matched.set(tid, { ...tMsg, role: 'tool', tool_call_id: tid });
+        }
+        j++;
+      }
+
+      for (const id of expectedOrder) {
+        if (matched.has(id)) {
+          result.push(matched.get(id));
+        } else {
+          result.push({
+            role: 'tool',
+            tool_call_id: id,
+            content: JSON.stringify({ error: 'Execução de ferramenta interrompida na sessão anterior.' })
+          });
+        }
+      }
+
+      i = j;
+      continue;
+    }
+
+    if (copy.role === 'assistant' && copy.content == null) {
+      copy.content = '';
+    }
+
+    result.push(copy);
+    i++;
+  }
+
+  return result;
+}
+
+export async function runAgent({
+  messages,
+  model,
+  apiKey,
+  systemExtra = "",
+  onToken,
+  onReasoning,
+  onStatus,
+  fallbackModel = null,
+  enableTools = true
+}) {
   const system = `Voce e o kcode, um assistente de programacao minimalista e ultra-eficiente.
 Siga as regras: 1. Use ferramentas para agir. Para editar código existente, prefira replace_in_file. 2. Seja conciso e direto. 3. Se nao souber onde fica algo, use find_in_repo.
 ${systemExtra}`;
 
-  // Sanitização rigorosa das mensagens para compatibilidade com modelos abertos e OpenAI schema
-  const sanitizedMessages = messages.map(msg => {
-    const copy = { ...msg };
-    if (copy.tool_calls) {
-      if (Array.isArray(copy.tool_calls) && copy.tool_calls.length === 0) {
-        delete copy.tool_calls;
-      }
-    }
-    // Para mensagens de assistente com tool_calls, content vazio deve ser null
-    if (copy.role === 'assistant' && copy.tool_calls && copy.tool_calls.length > 0) {
-      if (!copy.content) copy.content = null;
-    }
-    // Garante que mensagens de ferramenta tenham id válido
-    if (copy.role === 'tool' && !copy.tool_call_id) {
-      copy.tool_call_id = 'call_default';
-    }
-    return copy;
-  });
+  const sanitizedMessages = sanitizeMessages(messages);
 
   const requestBody = {
     model,
@@ -161,24 +242,51 @@ ${systemExtra}`;
     requestBody.tools = TOOLS;
   }
 
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://kcode.local',
-      'X-Title': 'KCode CLI',
-    },
-    body: JSON.stringify(requestBody)
-  });
+  let res;
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://kcode.local',
+        'X-Title': 'KCode CLI',
+      },
+      body: JSON.stringify(requestBody)
+    });
 
-  if (!res.ok) {
+    if (res.ok) break;
+
     const err = await res.json().catch(() => ({}));
     const errMsg = (err.error?.message || '').toLowerCase();
+
     // Se o modelo aberto não suporta tools/function calling, retenta automaticamente sem tools
     if (enableTools && (errMsg.includes('tool') || errMsg.includes('function') || errMsg.includes('unsupported'))) {
-      return runAgent({ messages, model, apiKey, systemExtra, onToken, onReasoning, enableTools: false });
+      return runAgent({ messages, model, apiKey, systemExtra, onToken, onReasoning, onStatus, fallbackModel, enableTools: false });
     }
+
+    if (RETRYABLE_STATUSES.has(res.status) && attempt < RETRY_DELAYS_MS.length) {
+      const delayMs = RETRY_DELAYS_MS[attempt];
+      onStatus?.(`HTTP ${res.status} em "${model}". Nova tentativa em ${(delayMs / 1000).toFixed(1)}s (${attempt + 1}/${RETRY_DELAYS_MS.length})...`);
+      await sleep(delayMs);
+      continue;
+    }
+
+    if (res.status === 429 && fallbackModel && fallbackModel !== model) {
+      onStatus?.(`Rate-limit persistente (429) em "${model}". Alternando para modelo fallback "${fallbackModel}"...`);
+      return runAgent({
+        messages,
+        model: fallbackModel,
+        apiKey,
+        systemExtra,
+        onToken,
+        onReasoning,
+        onStatus,
+        fallbackModel: null,
+        enableTools
+      });
+    }
+
     throw new Error(`OpenRouter error ${res.status}: ${JSON.stringify(err)}`);
   }
 

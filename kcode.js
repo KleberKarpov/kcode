@@ -6,7 +6,7 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs';
 import https from 'https';
-import { runAgent, executeTool } from './src/agent.js';
+import { runAgent, executeTool, sanitizeMessages } from './src/agent.js';
 import { loadSkills, skillSystemPrompt } from './src/skills.js';
 
 async function fetchOpenRouterModels() {
@@ -171,6 +171,7 @@ Opções do modo headless:
   -m, --model <modelo>                 Especifica o modelo OpenRouter (ex: anthropic/claude-3.5-sonnet)
   -s, --skill <skill>                  Ativa uma skill (ex: reversa, frontend-design)
   -y, --yes                            Auto-aprovação de ferramentas para agentes autônomos
+  --max-steps <n>                      Limite máximo de passos de ferramentas (padrão: 30)
   --no-history                         Não grava no histórico de conversa do projeto
   -q, --quiet                          Omite pensamentos e logs de ferramentas
 `);
@@ -180,6 +181,9 @@ Opções do modo headless:
 const API_KEY = process.env.OPENROUTER_API_KEY;
 const SIMULATE = process.env.KCODE_SIMULATE === 'true';
 if (!API_KEY && !SIMULATE) { console.error('\n OPENROUTER_API_KEY nao definida no .env\n'); process.exit(1); }
+
+const envMaxSteps = parseInt(process.env.KCODE_MAX_STEPS || '', 10);
+let maxToolSteps = Number.isFinite(envMaxSteps) && envMaxSteps > 0 ? envMaxSteps : 30;
 
 const MODELS = {
   default: process.env.KCODE_MODEL || 'qwen/qwen-2.5-coder-32b-instruct',
@@ -274,7 +278,12 @@ async function interactiveSelect(title, items, pageSize = 12) {
 const skills = loadSkills();
 const cwd = process.cwd();
 const histFile = path.join(HIST, path.basename(cwd) + '.json');
-if (fs.existsSync(histFile)) try { messages = JSON.parse(fs.readFileSync(histFile, 'utf8')); } catch {}
+if (fs.existsSync(histFile)) {
+  try {
+    const loaded = JSON.parse(fs.readFileSync(histFile, 'utf8'));
+    messages = sanitizeMessages(loaded);
+  } catch {}
+}
 
 const ESC = '\x1b';
 const C = {
@@ -328,8 +337,26 @@ function help() {
   console.log('');
 }
 
+function cleanHistoryForSave(msgs, max = 40) {
+  const sanitized = sanitizeMessages(msgs);
+  if (sanitized.length <= max) return sanitized;
+
+  const sliced = sanitized.slice(-max);
+  const firstUserIdx = sliced.findIndex(m => m && m.role === 'user');
+  if (firstUserIdx !== -1) {
+    return sanitizeMessages(sliced.slice(firstUserIdx));
+  }
+
+  // Se um único turno exceder `max` mensagens, preserva o último `user` + cauda recente dentro do limite
+  const lastUserIdx = sanitized.findLastIndex(m => m && m.role === 'user');
+  if (lastUserIdx === -1) return [];
+  const tailBudget = Math.max(0, max - 1);
+  const tail = tailBudget > 0 ? sanitized.slice(-tailBudget) : [];
+  return sanitizeMessages([sanitized[lastUserIdx], ...tail]);
+}
+
 function save() {
-  try { fs.writeFileSync(histFile, JSON.stringify(messages.slice(-40), null, 2)); } catch {}
+  try { fs.writeFileSync(histFile, JSON.stringify(cleanHistoryForSave(messages), null, 2)); } catch {}
 }
 
 let rl = null;
@@ -337,10 +364,24 @@ let rl = null;
 let inPasteMode = false;
 let pasteBuffer = [];
 
+const EXIT_SLASH_COMMANDS = new Set(['/exit', '/quit', '/sair', '/q']);
+const EXIT_BARE_COMMANDS = new Set(['exit', 'quit', 'sair', ':q', ':wq']);
+
+function isExitCommand(input) {
+  const normalized = String(input || '').trim().toLowerCase();
+  return EXIT_SLASH_COMMANDS.has(normalized) || EXIT_BARE_COMMANDS.has(normalized);
+}
+
+function exitREPL() {
+  console.log(p('y', '\n  Até logo!\n'));
+  save();
+  process.exit(0);
+}
+
 async function handleCmd(input) {
   const [cmd, ...args] = input.trim().split(/\s+/);
   if (cmd === '/help') { help(); return; }
-  if (cmd === '/exit') { save(); process.exit(0); }
+  if (EXIT_SLASH_COMMANDS.has(cmd.toLowerCase())) { exitREPL(); }
   if (cmd === '/clear') { messages = []; header(); console.log(p('y', '  Historico limpo.')); return; }
 
   if (cmd === '/model') {
@@ -617,8 +658,22 @@ const DANGEROUS_TOOLS = new Set([
   'deploy_site'
 ]);
 
+function reportAgentError(e) {
+  if (e.message.includes('402')) {
+    console.log('\n' + p('red', '  Erro 402: Sem saldo ou limite atingido no OpenRouter.'));
+    console.log(p('y', '  Dica: Modelos ":free" as vezes falham se o provedor estiver instavel.'));
+    console.log(p('y', `  Tente o modelo: ${MODELS.default} ou ${MODELS.free}`));
+  } else if (e.message.includes('429')) {
+    console.log('\n' + p('red', '  Erro 429: Limite de requisições (rate-limit) atingido no provedor OpenRouter.'));
+    console.log(p('y', `  Modelo atual: ${model}`));
+    console.log(p('y', `  Dica: Aguarde alguns instantes ou troque de modelo com /model default (${MODELS.default}) ou /model strong (${MODELS.strong}).`));
+  } else {
+    console.log('\n' + p('red', '  Erro: ' + e.message));
+  }
+}
+
 async function chat(input, options = {}) {
-  const { headless = false, quiet = false, noHistory = false, autoYes = false } = options;
+  const { headless = false, quiet = false, noHistory = false, autoYes = false, maxSteps = maxToolSteps } = options;
   messages.push({ role: 'user', content: input });
 
   // Injeção contextual persistente de MEMORY.md se existir
@@ -633,6 +688,7 @@ async function chat(input, options = {}) {
     } catch {}
   }
   const sysExtra = (activeSkill ? skillSystemPrompt(activeSkill, skills) : '') + memContext;
+  const fallbackModel = model !== MODELS.default ? MODELS.default : null;
 
   let isThinking = false;
   const onReasoning = (token) => {
@@ -652,21 +708,25 @@ async function chat(input, options = {}) {
     process.stdout.write(token);
   };
 
+  const onStatus = (statusMsg) => {
+    if (quiet) return;
+    if (isThinking) {
+      isThinking = false;
+      process.stdout.write(p('d', ']\n'));
+    }
+    console.log('\n' + p('y', '  ⏳ ' + statusMsg));
+    process.stdout.write(p('c', '  kcode') + ' ');
+  };
+
   let msg;
   try {
     if (!quiet) process.stdout.write('\n' + p('c', '  kcode') + ' ');
-    msg = await runAgent({ messages, model, apiKey: API_KEY, systemExtra: sysExtra, onToken, onReasoning });
+    msg = await runAgent({ messages, model, apiKey: API_KEY, systemExtra: sysExtra, onToken, onReasoning, onStatus, fallbackModel });
     if (isThinking && !quiet) {
       process.stdout.write(p('d', ']\n'));
     }
   } catch (e) {
-    if (e.message.includes('402')) {
-      console.log('\n' + p('red', '  Erro 402: Sem saldo ou limite atingido no OpenRouter.'));
-      console.log(p('y', '  Dica: Modelos ":free" as vezes falham se o provedor estiver instavel.'));
-      console.log(p('y', '  Tente o modelo: qwen/qwen-2.5-coder-32b-instruct ou deepseek/deepseek-chat:free'));
-    } else {
-      console.log('\n' + p('red', '  Erro: ' + e.message));
-    }
+    reportAgentError(e);
     messages.pop();
     if (headless) process.exit(1);
     return;
@@ -681,7 +741,7 @@ async function chat(input, options = {}) {
   messages.push(msg);
 
   let stepCount = 0;
-  const MAX_TOOL_STEPS = 15;
+  const MAX_TOOL_STEPS = Math.max(1, parseInt(maxSteps, 10) || 30);
 
   while (msg && msg.tool_calls && msg.tool_calls.length > 0 && stepCount < MAX_TOOL_STEPS) {
     stepCount++;
@@ -712,28 +772,67 @@ async function chat(input, options = {}) {
     try {
       isThinking = false;
       if (!quiet) process.stdout.write('\n' + p('c', '  kcode') + ' ');
-      msg = await runAgent({ messages, model, apiKey: API_KEY, systemExtra: sysExtra, onToken, onReasoning });
+      msg = await runAgent({ messages, model, apiKey: API_KEY, systemExtra: sysExtra, onToken, onReasoning, onStatus, fallbackModel });
       if (isThinking && !quiet) {
         process.stdout.write(p('d', ']\n'));
       }
       if (!msg) {
         console.log('\n' + p('red', '  Erro: Resposta vazia da LLM.'));
-        messages.splice(previousLength);
+        // Mantém `results` já executados para não deixar o assistant.tool_calls anterior órfão
+        messages.splice(previousLength + results.length);
         if (headless) process.exit(1);
         break;
       }
       messages.push(msg);
     } catch (e) {
-      console.log('\n' + p('red', '  Erro: ' + e.message));
-      // Reverte mensagens de ferramenta não respondidas para evitar envenenar o histórico da sessão
-      messages.splice(previousLength);
+      reportAgentError(e);
+      // Preserva `results` já executados para manter o histórico válido (tool_calls <-> tool)
+      messages.splice(previousLength + results.length);
+      if (!noHistory) save();
       if (headless) process.exit(1);
       break;
     }
   }
 
-  if (stepCount >= MAX_TOOL_STEPS && !quiet) {
-    console.log('\n' + p('y', '  ⚠️ Limite máximo de iterações de ferramentas atingido (15 passos).'));
+  // Se o modelo ainda solicitou ferramentas ao atingir MAX_TOOL_STEPS, fecha os tool_calls e pede síntese final sem tools
+  if (stepCount >= MAX_TOOL_STEPS && msg && msg.tool_calls && msg.tool_calls.length > 0) {
+    if (!quiet) {
+      console.log('\n' + p('y', `  ⚠️ Limite máximo de iterações de ferramentas atingido (${MAX_TOOL_STEPS} passos). Gerando síntese final...`));
+    }
+    const limitNotice = JSON.stringify({
+      error: `Limite máximo de ${MAX_TOOL_STEPS} passos de ferramentas atingido nesta interação. Não solicite novas ferramentas; sintetize sua resposta final ao usuário com os dados já coletados.`
+    });
+    const limitResults = msg.tool_calls.map((tc, idx) => ({
+      role: 'tool',
+      tool_call_id: tc.id || `call_limit_${idx}_${Date.now()}`,
+      content: limitNotice
+    }));
+    messages.push(...limitResults);
+
+    try {
+      isThinking = false;
+      if (!quiet) process.stdout.write('\n' + p('c', '  kcode') + ' ');
+      const finalMsg = await runAgent({
+        messages,
+        model,
+        apiKey: API_KEY,
+        systemExtra: sysExtra,
+        onToken,
+        onReasoning,
+        onStatus,
+        fallbackModel,
+        enableTools: false
+      });
+      if (isThinking && !quiet) {
+        process.stdout.write(p('d', ']\n'));
+      }
+      if (finalMsg) {
+        if (finalMsg.tool_calls) delete finalMsg.tool_calls;
+        messages.push(finalMsg);
+      }
+    } catch (e) {
+      if (!quiet) reportAgentError(e);
+    }
   }
 
   console.log('\n');
@@ -772,8 +871,47 @@ function startREPL() {
     });
   }
 
-  rl.on('line', async line => {
+  let isChatting = false;
+  let pasteQueue = [];
+  let pasteTimer = null;
+  let pendingAfterChat = [];
+  let rlClosed = false;
+
+  const processInput = async (input) => {
+    if (!input) return;
+    if (isExitCommand(input)) {
+      exitREPL();
+    }
+    if (isChatting) {
+      pendingAfterChat.push(input);
+      return;
+    }
+
+    isChatting = true;
     rl.pause();
+    try {
+      if (input.startsWith('/')) await handleCmd(input);
+      else await chat(input);
+    } finally {
+      isChatting = false;
+      rl.resume();
+      if (pendingAfterChat.length > 0) {
+        const next = pendingAfterChat.join('\n').trim();
+        pendingAfterChat = [];
+        if (next) {
+          await processInput(next);
+          return;
+        }
+      }
+      if (rlClosed) {
+        save();
+        process.exit(0);
+      }
+      rl.prompt();
+    }
+  };
+
+  rl.on('line', async line => {
     if (inPasteMode) {
       if (line.trim() === 'EOF') {
         inPasteMode = false;
@@ -781,25 +919,60 @@ function startREPL() {
         pasteBuffer = [];
         if (!content) {
           console.log(p('y', '  Modo colar cancelado (conteúdo vazio).\n'));
+          rl.prompt();
         } else {
           console.log(p('g', `\n  ✓ Recebido bloco com ${content.split('\n').length} linhas. Enviando...\n`));
-          await chat(content);
+          await processInput(content);
         }
       } else {
         pasteBuffer.push(line);
-        rl.resume();
+      }
+      return;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (!isChatting && pasteQueue.length === 0) rl.prompt();
+      return;
+    }
+
+    if (isChatting) {
+      pendingAfterChat.push(line);
+      return;
+    }
+
+    // Executa comandos / e comandos diretos de saída imediatamente quando não fazem parte de um bloco colado
+    if (pasteQueue.length === 0 && (trimmed.startsWith('/') || isExitCommand(trimmed))) {
+      await processInput(trimmed);
+      return;
+    }
+
+    // Debounce curto (40ms) para agrupar múltiplas linhas coladas em um único prompt
+    pasteQueue.push(line);
+    if (pasteTimer) clearTimeout(pasteTimer);
+    pasteTimer = setTimeout(() => {
+      const combined = pasteQueue.join('\n').trim();
+      pasteQueue = [];
+      pasteTimer = null;
+      processInput(combined);
+    }, 40);
+  }).on('close', async () => {
+    rlClosed = true;
+    if (pasteTimer) {
+      clearTimeout(pasteTimer);
+      pasteTimer = null;
+      const combined = pasteQueue.join('\n').trim();
+      pasteQueue = [];
+      if (combined) {
+        await processInput(combined);
         return;
       }
-    } else {
-      const input = line.trim();
-      if (input) {
-        if (input.startsWith('/')) await handleCmd(input);
-        else await chat(input);
-      }
     }
-    rl.resume();
-    rl.prompt();
-  }).on('close', () => { save(); process.exit(0); });
+    if (!isChatting) {
+      save();
+      process.exit(0);
+    }
+  });
 }
 
 async function main() {
@@ -866,6 +1039,11 @@ async function main() {
       selectedSkill = rawArgs[++i];
     } else if (arg === '-y' || arg === '--yes') {
       autoYes = true;
+    } else if (arg === '--max-steps') {
+      const parsedSteps = parseInt(rawArgs[++i], 10);
+      if (Number.isFinite(parsedSteps) && parsedSteps > 0) {
+        maxToolSteps = parsedSteps;
+      }
     } else if (arg === '--no-history') {
       noHistory = true;
     } else if (arg === '-q' || arg === '--quiet') {
@@ -888,7 +1066,7 @@ async function main() {
     }
     if (selectedSkill) activeSkill = selectedSkill;
 
-    await chat(promptText, { headless: true, autoYes, quiet: quietMode, noHistory });
+    await chat(promptText, { headless: true, autoYes, quiet: quietMode, noHistory, maxSteps: maxToolSteps });
     return;
   }
 

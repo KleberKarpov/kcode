@@ -22,7 +22,7 @@ async function fetchOpenRouterModels() {
   return new Promise((resolve, reject) => {
     const options = {
       headers: {
-        'User-Agent': 'kcode-cli/0.3.1'
+        'User-Agent': 'kcode-cli/0.4.0'
       }
     };
     https.get("https://openrouter.ai/api/v1/models", options, (res) => {
@@ -65,7 +65,7 @@ async function fetchOpenRouterAuth(apiKey) {
       headers: {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'kcode-cli/0.3.1'
+        'User-Agent': 'kcode-cli/0.4.0'
       }
     };
     const req = https.request(options, (res) => {
@@ -105,7 +105,7 @@ async function fetchOpenRouterCredits(apiKey) {
       headers: {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'kcode-cli/0.3.1'
+        'User-Agent': 'kcode-cli/0.4.0'
       }
     };
     const req = https.request(options, (res) => {

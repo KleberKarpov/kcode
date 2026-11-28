@@ -51,6 +51,9 @@ export async function deploy_site({ site, env = "staging", require_confirm = tru
 }
 
 export async function tail_logs({ host, service, lines = 50, user }) {
-  const command = `journalctl -u ${service} -n ${lines} --no-pager 2>/dev/null || tail -${lines} /var/log/${service}/*.log 2>/dev/null || echo "Log não encontrado"`;
+  const safeService = String(service || '').replace(/[^a-zA-Z0-9_.@-]/g, '');
+  if (!safeService) return { error: 'Nome de serviço inválido.' };
+  const safeLines = Math.max(1, Math.min(500, parseInt(lines, 10) || 50));
+  const command = `journalctl -u ${safeService} -n ${safeLines} --no-pager 2>/dev/null || tail -${safeLines} /var/log/${safeService}/*.log 2>/dev/null || echo "Log não encontrado"`;
   return ssh_exec({ host, command, user, require_confirm: false });
 }

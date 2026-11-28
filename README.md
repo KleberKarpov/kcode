@@ -2,9 +2,11 @@
 
 **CLI Agent for development powered by OpenRouter + AI.**
 
-kcode is a terminal-based AI coding agent that connects to any LLM via [OpenRouter](https://openrouter.ai/), equipped with tools for file manipulation, shell execution, Git operations, SSH remote control, and site deployment. It includes a **tool approval system** for dangerous operations, **persistent memory** via `MEMORY.md`, and integrates the **Reversa** framework for legacy system reverse engineering.
+`kcode` is a terminal-based AI coding agent that connects to any LLM via [OpenRouter](https://openrouter.ai/), equipped with tools for surgical file manipulation, shell execution, Git operations, SSH remote control, and site deployment. It includes a **tool approval system** for dangerous operations, **headless/autonomous mode** for IDE subagents, **persistent memory** via `MEMORY.md`, and integrates the [**Reversa**](https://github.com/sandeco/reversa) framework for legacy system reverse engineering.
 
-**v0.3.1** — Now with real-time OpenRouter balance monitoring, paste mode, and per-tool security approvals.
+**v0.4.0** — Headless mode (`kcode run` / `-p`), global Agent Skill, resilient SSE streaming with reasoning tokens, 429 retry/fallback, surgical `replace_in_file`, real-time OpenRouter balance monitoring, paste mode, and per-tool security approvals.
+
+> See [PRD.md](./PRD.md) and [TECHNICAL_OPINION.md](./TECHNICAL_OPINION.md) for product requirements, architectural governance, and security specifications.
 
 ---
 
@@ -12,15 +14,16 @@ kcode is a terminal-based AI coding agent that connects to any LLM via [OpenRout
 
 ### Prerequisites
 
-- Node.js >= 18
+- **Node.js >= 18**
 - An [OpenRouter](https://openrouter.ai/) API key
 - (Optional) SSH key for remote server access
 
 ### Installation
 
 ```bash
-# Clone or navigate to the project
-cd ~/kcode
+# Clone the repository
+git clone https://github.com/KleberKarpov/kcode.git
+cd kcode
 
 # Install dependencies
 npm install
@@ -30,17 +33,17 @@ cp .env.example .env
 # Then edit .env and add your OPENROUTER_API_KEY
 ```
 
-### Global Installation (recommended)
+### Global Installation (Recommended)
 
 ```bash
-# Run the setup script to install kcode globally
-python3 setup_kcode.py
+# Link the binary globally via npm
+npm link
 
-# Now you can run kcode from any directory
+# Now you can run kcode from any project directory
 kcode
 ```
 
-### Run (without global install)
+### Run (Without Global Install)
 
 ```bash
 node kcode.js
@@ -54,19 +57,20 @@ npm start
 
 ### `.env` Variables
 
-| Variable | Description | Example |
+| Variable | Description | Default / Example |
 |---|---|---|
 | `OPENROUTER_API_KEY` | **Required.** Your OpenRouter API key | `sk-or-v1-...` |
-| `KCODE_MODEL` | Default model for conversations | `anthropic/claude-3.5-haiku` |
-| `KCODE_MODEL_STRONG` | Strong model alias (`/model strong`) | `anthropic/claude-3.5-sonnet` |
-| `KCODE_MODEL_FREE` | Free model alias (`/model free`) | `deepseek/deepseek-chat:free` |
+| `KCODE_MODEL` | Default model for conversations | `qwen/qwen-2.5-coder-32b-instruct` |
+| `KCODE_MODEL_STRONG` | Strong reasoning model alias (`/model strong`) | `deepseek/deepseek-r1` |
+| `KCODE_MODEL_FREE` | Free/fallback model alias (`/model free`) | `deepseek/deepseek-chat:free` |
+| `KCODE_MAX_STEPS` | Max consecutive tool iterations per turn | `30` |
 | `KCODE_SHOW_BALANCE` | Show balance on startup (`true`/`false`) | `true` |
-| `SSH_ALLOWED_HOSTS` | Comma-separated list of allowed SSH hosts | `server1.com,192.168.1.10` |
+| `SSH_ALLOWED_HOSTS` | Comma-separated list of allowed SSH hosts | `vps1.example.com,vps2.example.com` |
 | `SSH_DEFAULT_USER` | Default SSH username | `deploy` |
 | `SSH_KEY_PATH` | Path to SSH private key | `~/.ssh/id_rsa` |
 | `DEPLOY_SITES` | JSON config for site deploys | `{"myapp":{"host":"...","cmd":"..."}}` |
 
-#### DEPLOY_SITES Format
+#### `DEPLOY_SITES` Format
 
 ```json
 {
@@ -82,49 +86,49 @@ npm start
 
 ```
 /model default    → Use KCODE_MODEL
-/model strong     → Use KCODE_MODEL_STRONG (for complex tasks)
-/model free       → Use KCODE_MODEL_FREE (zero-cost)
-/model <name>     → Use any OpenRouter model name
+/model strong     → Use KCODE_MODEL_STRONG (for complex reasoning tasks)
+/model free       → Use KCODE_MODEL_FREE (zero-cost / fallback)
+/model <name>     → Use any OpenRouter model ID
 /model            → Interactive category browser (↑/↓ + Enter)
 ```
 
 ---
 
-## 🛠️ Commands
+## 🛠️ Interactive Commands
 
-When inside kcode's interactive CLI:
+When inside `kcode`'s interactive CLI (REPL):
 
 | Command | Description |
 |---|---|
 | `/help` | Show all available commands |
 | `/model [name\|id]` | Switch AI model (interactive browser if no argument) |
 | `/skills` | List available skills |
-| `/skill [name]` | Activate/deactivate a skill |
+| `/skill [name]` | Activate or deactivate a skill |
 | `/reversa` | Launch Reversa framework (reverse engineering) |
-| `/files [dir]` | List project files (max 60, skips node_modules) |
+| `/files [dir]` | List project files (max 60, skips `node_modules`) |
 | `/run <cmd>` | Execute a local shell command |
-| `/status` | Show git status of current project |
-| `/diff` | Show git diff |
+| `/status` | Show `git status` of current project |
+| `/diff` | Show `git diff` |
 | `/deploy <site> [env]` | Deploy a site (staging/production) |
 | `/scan <file>` | Analyze a file for security issues |
 | `/balance` | Check real OpenRouter account balance and key usage |
-| `/paste` | Secure mode for pasting large text blocks |
+| `/paste` | Safe multi-line mode for pasting large text blocks (with debounce) |
 | `/memory [text]` | View or add persistent rules to `MEMORY.md` |
 | `/clear` | Clear session history |
-| `/exit` | Exit kcode |
+| `/exit` | Exit `kcode` (also accepts bare `exit` / `quit`) |
 
-**Conversation:** Just type normally — kcode will send your message to the AI and stream the response.
+**Conversation:** Just type normally — `kcode` streams responses in real time, renders reasoning tokens (`<thought>` / `reasoning`) for models like DeepSeek R1 and QwQ, and automatically retries/falls back on HTTP 429 rate limits.
 
 ### `/balance` — Real-Time Account Balance
 
-The `/balance` command fetches live data from **two** OpenRouter API endpoints:
+The `/balance` command (and `kcode --balance`) fetches live data from **two** OpenRouter API endpoints:
 
 - **`/api/v1/credits`** — Account-level balance: total credits purchased, total consumed across all keys, and remaining balance with percentage.
-- **`/api/v1/key`** — Per-key usage: all-time, daily, weekly, and monthly spend breakdowns.
+- **`/api/v1/key`** — Per-key usage: all-time, daily, weekly, and monthly spend breakdowns, plus credit limit audit.
 
-The remaining balance is color-coded: 🟢 green (>$5), 🟡 yellow (>$1), 🔴 red (<$1).
+The remaining balance is color-coded: 🟢 green (`>$5`), 🟡 yellow (`>$1`), 🔴 red (`<$1`).
 
-On startup, kcode fetches your remaining balance in the background and displays it automatically (color-coded). To disable this (e.g. for screen sharing), add to your `.env`:
+To disable balance display on startup (e.g. for screen sharing), add to your `.env`:
 
 ```env
 KCODE_SHOW_BALANCE=false
@@ -135,9 +139,9 @@ KCODE_SHOW_BALANCE=false
 For pasting large blocks of text (code, logs, stack traces) safely into the terminal:
 
 1. Type `/paste` to enter paste mode
-2. Paste your text freely (multi-line supported)
+2. Paste your text freely (multi-line supported with paste debounce)
 3. Type `EOF` on a line by itself and press Enter to finish
-4. kcode saves the pasted content to `~/.kcode/pastes/` and sends it to the AI
+4. `kcode` saves the pasted content to `~/.kcode/pastes/` and sends it to the AI
 
 ### `/memory` — Persistent Project Memory
 
@@ -152,83 +156,107 @@ Rules are stored in `MEMORY.md` in the current directory and automatically injec
 
 ---
 
+## ⚡ Headless Mode & Global Agent Skill
+
+`kcode` is distributed as a global [Agent Skill](https://agentskills.io/) available to **Claude Code**, **Google Antigravity**, **Cursor**, **Codex**, and other compatible agents, enabling non-interactive execution without TTY blocking.
+
+### Canonical Directory Structure
+
+- **Claude Code**: `~/.claude/skills/kcode/`
+- **Google Antigravity**: `~/.gemini/antigravity/skills/kcode/` (and `~/.gemini/config/skills/kcode/`)
+- **Agent Skills Open Standard**: `~/.agents/skills/kcode/`
+
+### Non-Interactive / Headless CLI Usage
+
+```bash
+# Safe read-only mode (modifying tools blocked without --yes)
+kcode run "Review codebase for memory leaks"
+
+# Autonomous execution with tool approval enabled
+kcode run "Refactor the authentication flow in src/auth.js" --yes
+
+# Quick print shortcut with specific OpenRouter model
+kcode -p "Generate TypeScript interface for this JSON" -m mistralai/codestral-2501
+
+# Custom step limit and quiet output (no thoughts/tool logs)
+kcode run "Audit src/api.js" -q --max-steps 15 --no-history
+
+# Check real OpenRouter balance & key credit limit
+kcode --balance
+
+# Invoke via skill wrapper
+~/.agents/skills/kcode/scripts/run_kcode.sh "<prompt>" [options]
+```
+
+**Headless Flags:**
+- `-m, --model <model>` — OpenRouter model ID
+- `-s, --skill <name>` — Activate a skill before running
+- `-y, --yes` — Auto-approve state-modifying tools
+- `--max-steps <n>` — Max tool iterations (default: `30` or `KCODE_MAX_STEPS`)
+- `--no-history` — Do not persist conversation to project history
+- `-q, --quiet` — Suppress reasoning thoughts and tool logs
+- `--version`, `-v` / `--help`, `-h` — Print version or help
+
+---
+
 ## 🧩 Architecture
 
 ```
 kcode/
-├── kcode.js              # Main CLI entry point (v0.2.1 source)
-├── setup_kcode.py        # Global installer script
+├── kcode.js                 # Main CLI entry point (v0.4.0)
+├── package.json             # Project manifest & dependencies
+├── PRD.md                   # Product Requirements Document (v0.4.0)
+├── TECHNICAL_OPINION.md     # Architecture, Security & Governance Opinion
 ├── src/
-│   ├── agent.js          # AI agent controller + OpenRouter integration
-│   ├── skills.js         # Skill loading and injection system
+│   ├── agent.js             # AI agent controller, resilient SSE parser & 12 tools
+│   ├── skills.js            # Skill loading (skills/, .claude/skills/, .agents/skills/)
 │   └── tools/
-│       ├── files.js      # File: read, write, list, find, patch
-│       ├── shell.js      # Shell: run command, git status, git diff
-│       └── ssh.js        # SSH: exec, deploy, tail logs
-├── skills/               # Custom skills for kcode CLI (20+ skills)
-│   ├── reversa/          # Legacy system reverse engineering
-│   ├── security-analyzer/
-│   ├── azure-deploy/
-│   ├── web-design-guidelines/
-│   ├── remotion-best-practices/
-│   ├── skill-creator/    # Meta-skill for creating new skills
-│   ├── frontend-design/
-│   ├── soultrace/
-│   └── ...               # And more
-├── .claude/skills/       # Skills for Claude Code
-├── .agents/skills/       # Skills for Antigravity
-└── .reversa/             # Reversa state & config
+│       ├── files.js         # File tools: read, replace_in_file, write, list, find, patch
+│       ├── shell.js         # Shell tools: run_cmd (with regex guardrails), git_status, git_diff
+│       └── ssh.js           # SSH tools: ssh_exec, deploy_site, tail_logs
+├── skills/                  # Built-in CLI skills
+├── .claude/skills/          # Agent Skills for Claude Code
+└── .agents/skills/          # Agent Skills for Antigravity / Open Standard
 ```
 
 ### Core Components
 
 #### `src/agent.js`
-The brain of kcode. Handles:
-- Communication with OpenRouter API (`/chat/completions`)
-- Tool definitions (11 built-in tools)
-- Streaming responses (character-by-character rendering)
-- Tool-call loop (AI requests tool execution → kcode executes → result sent back)
+- Resilient SSE line-buffered parser with continuous `TextDecoder` streaming
+- Support for reasoning/thinking tokens (`delta.reasoning`, `delta.thought`)
+- Automatic retry/fallback on HTTP 429 rate limits and fallback for models without tool-calling
+- Sanitization of tool-call history and assistant schemas (`content: null` when `tool_calls` present)
+- **12 built-in tools** across File, Shell, and SSH categories
 
 #### `src/skills.js`
-Skill management system:
-- Loads `SKILL.md` files from `skills/` directory
-- Injects skill content as system prompt extension when activated
-- Each skill is a markdown file with frontmatter (name, description) + instructions
+- Loads `SKILL.md` files from `skills/`, `.claude/skills/`, and `.agents/skills/`
+- Injects activated skill instructions into the system prompt
 
-#### OpenRouter Integration
-kcode communicates with two OpenRouter API endpoints for account management:
+#### Built-in Tool Categories (12 Tools)
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /api/v1/credits` | Account-level balance (total credits, total usage) |
-| `GET /api/v1/key` | Per-key usage (all-time, daily, weekly, monthly) |
-| `GET /api/v1/models` | Available model listing for interactive browser |
-| `POST /api/v1/chat/completions` | AI conversation with streaming |
-
-#### Tool Categories
-
-**File Tools:**
+**File Tools (`src/tools/files.js`):**
 | Tool | Purpose |
 |---|---|
-| `read_file` | Read file contents |
+| `read_file` | Read file contents with line numbers and `start_line` / `end_line` pagination |
+| `replace_in_file` | Surgical exact-match replacement with uniqueness check and `.kcode.bak` backup |
 | `write_file` | Create/overwrite file (creates `.kcode.bak` backup) |
-| `list_files` | List directory tree (skips node_modules, .git, dist) |
-| `find_in_repo` | Search text across repo via grep |
+| `list_files` | List directory tree (skips `node_modules`, `.git`, `dist`, `.next`, `__pycache__`) |
+| `find_in_repo` | Search text across repo via sanitized `grep` |
 | `apply_patch` | Apply unified diff patch to a file |
 
-**Shell Tools:**
+**Shell Tools (`src/tools/shell.js`):**
 | Tool | Purpose |
 |---|---|
-| `run_cmd` | Execute local shell command (blocked: sudo, rm -rf /) |
-| `git_status` | Show git status |
-| `git_diff` | Show git diff |
+| `run_cmd` | Execute local shell command (blocks destructive patterns like `sudo`, `rm -rf`, `git reset --hard`) |
+| `git_status` | Show `git status --short` |
+| `git_diff` | Show `git diff` |
 
-**SSH Tools:**
+**SSH Tools (`src/tools/ssh.js`):**
 | Tool | Purpose |
 |---|---|
-| `ssh_exec` | Run command on remote server via SSH |
-| `deploy_site` | Deploy a predefined site configuration |
-| `tail_logs` | View remote service logs (journalctl) |
+| `ssh_exec` | Run command on remote server via SSH (enforces `SSH_ALLOWED_HOSTS`) |
+| `deploy_site` | Deploy a predefined `DEPLOY_SITES` configuration (explicit `y/N` confirmation) |
+| `tail_logs` | View remote service logs safely (`journalctl` / `/var/log`) |
 
 ---
 
@@ -236,7 +264,7 @@ kcode communicates with two OpenRouter API endpoints for account management:
 
 ### kcode CLI Skills
 
-Located in `skills/` directory. To activate:
+Located in `skills/` (and detected from `.claude/skills/` and `.agents/skills/`). To activate in REPL:
 
 ```
 /skills           # List all skills
@@ -246,34 +274,27 @@ Located in `skills/` directory. To activate:
 
 **Available Skills:**
 
-| Skill | Description |
-|---|---|
-| `reversa` | Legacy system reverse engineering framework |
-| `remotion-best-practices` | Guidelines for Remotion video creation |
-| `security-analyzer` | Security analysis of JavaScript files |
-| `azure-deploy` | Azure deployment configurations |
-| `azure-ai` | Azure AI services integration |
-| `azure-prepare` | Azure environment preparation |
-| `web-design-guidelines` | UI/UX best practices |
-| `frontend-design` | Frontend design patterns |
-| `vercel-react-best-practices` | Vercel + React guidelines |
-| `skill-creator` | Meta-skill for creating new skills |
-| `soultrace` | Soul trace analysis |
-| `deploy` | Deployment automation |
-| `cro` | Conversion rate optimization |
-| `prd-next` | Product requirement documents |
-| `onboarding` | User onboarding flows |
-| `guide-tour` | Guide/tour creation |
-| `find-skills` | Skill discovery |
-| `karpathy-guidelines` | Karpathy-style coding guidelines |
-| `imgsvg` | Image to SVG conversion |
-| `txtsvg` | Text to SVG conversion |
+| Skill | Description | Origin / License |
+|---|---|---|
+| `kcode` | Global headless wrapper skill for external IDEs & agents | Built-in (MIT) |
+| `reversa` | Legacy system reverse engineering framework (11 specialized agents) | [Sandeco / Reversa](https://github.com/sandeco/reversa) (MIT) |
+| `kimi` | External LLM runner for Kimi / Moonshot (`KIMI_API_KEY`) | Built-in (MIT) |
+| `gemini-frontend-design` | Polished web UI/UX design guidelines & aesthetics | [Google Gemini Demolab](https://github.com/google-gemini/demolab/tree/main/skills/gemini-frontend-design) (Apache-2.0) |
+| `deep-research` | Multi-agent deep research workflow & evidence synthesis | [Google Gemini Demolab](https://github.com/google-gemini/demolab/tree/main/skills/deep-research) (Apache-2.0) |
+| `karpathy-guidelines` | Behavioral guidelines to reduce common LLM coding mistakes | Andrej Karpathy principles (MIT) |
+| `security-analyzer` | Static security analysis of JavaScript files | Built-in |
+| `skill-creator` | Meta-skill for creating new skills | Built-in |
+| `vercel-react-best-practices` | Vercel + React performance & architecture guidelines | Vercel Engineering |
+| `remotion-best-practices` | Guidelines for Remotion programmatic video creation | Remotion |
+| `web-design-guidelines` | UI/UX & accessibility best practices | Community |
+| `frontend-design` | Frontend design patterns | Community |
+| `azure-ai` / `azure-deploy` / `azure-prepare` | Microsoft Azure AI services & deployment workflows | Microsoft Azure |
+| `cro` / `onboarding` / `prd-next` | Conversion optimization, onboarding, and PRDs | Community |
+| `deploy` / `find-skills` / `guide-tour` / `image-to-svg` / `soultrace` | Deployment, discovery, tours, SVG, and analysis utilities | Community |
 
-### Claude Code + Antigravity Skills
+### Reversa Framework Agents (`.claude/skills/` & `.agents/skills/`)
 
-Located in `.claude/skills/` and `.agents/skills/`. These follow the [Agent Skills spec](https://agentskills.io/) and are automatically detected by Claude Code and Antigravity.
-
-The Reversa framework is fully available through this system with 11 specialized agents:
+The [**Reversa**](https://sandeco.github.io/reversa/) framework created by **Sandeco** ([GitHub](https://github.com/sandeco/reversa)) is integrated via 11 specialized agents following the [Agent Skills spec](https://agentskills.io/):
 
 | Agent | Role |
 |---|---|
@@ -289,89 +310,28 @@ The Reversa framework is fully available through this system with 11 specialized
 | `reversa-reconstructor` | System reconstruction planning |
 | `reversa-agents-help` | Agent directory & routing guide |
 
-To use in Claude Code or Antigravity:
-
+Usage:
 ```
 /reversa          # Start from scratch or resume
 /reversa <agent>  # Invoke a specific agent
 ```
 
-### ⚡ Global Skill `kcode` for IDEs & AI Agents
-
-`kcode` is distributed as a global [Agent Skill](https://agentskills.io/) available to **Claude Code**, **Google Antigravity**, **Cursor**, **Codex**, and other compatible agents.
-
-#### Canonical Directory Structure
-
-- **Claude Code**: `~/.claude/skills/kcode/`
-- **Google Antigravity**: `~/.gemini/antigravity/skills/kcode/` (and `~/.gemini/config/skills/kcode/`)
-- **Agent Skills Open Standard**: `~/.agents/skills/kcode/`
-
-#### Non-Interactive / Headless Execution
-
-External agents and shell scripts can run `kcode` headlessly without interactive terminal prompts:
-
-```bash
-# Autonomous execution with tool approval enabled
-kcode run "Refactor the authentication flow in src/auth.js" --yes
-
-# Safe read-only mode (modifying tools blocked without --yes)
-kcode run "Review codebase for memory leaks"
-
-# Quick print shortcut with specific OpenRouter model
-kcode -p "Generate TypeScript interface for this JSON" -m mistralai/codestral-2501
-
-# Check real OpenRouter balance & key credit limit
-kcode --balance
-
-# Invoke via skill wrapper
-~/.agents/skills/kcode/scripts/run_kcode.sh "<prompt>" [options]
-```
-
-See [TECHNICAL_OPINION.md](file:///Volumes/KARPOV%202TB/KLEBER%20KARPOV/WORKSPACE/kcode/TECHNICAL_OPINION.md) for full architectural, security, and governance specifications.
-
----
-
-## 🔄 Reversa Framework
-
-Reversa is a phased approach to reverse engineer legacy systems into AI-executable specifications.
-
-### Usage Flow
-
-```
-/reversa → Scout → (Choose doc level) → Architect → Writer → Reviewer → Done
-```
-
-1. **Scout** — Scans project structure, identifies modules, language, integrations
-2. **Doc Level** — Choose: Essential (1), Complete (2), or Detailed (3)
-3. **Architect** — Generates architecture docs (C4, ERD, ADRs)
-4. **Writer** — Creates SDD specifications
-5. **Reviewer** — Cross-reviews, flags gaps
-
-All output goes to `.reversa/` and `_reversa_sdd/` — never modifies existing project files.
-
-### Reversa Config
-
-```toml
-# .reversa/config.toml
-[reversa]
-version = "1.0.0"
-project_name = "my-legacy-project"
-doc_level = "completo"  # essencial | completo | detalhado
-```
+All Reversa outputs go to `.reversa/` and `_reversa_sdd/` — never modifying existing legacy project files.
 
 ---
 
 ## 🛡️ Security Guardrails
 
-kcode implements several safety measures:
+`kcode` implements defense-in-depth safety measures:
 
-- **Tool approval system** — Dangerous tools (`write_file`, `apply_patch`, `run_cmd`, `ssh_exec`, `deploy_site`) require explicit `y/N` approval before execution
-- **SSH host whitelist** — Only hosts in `SSH_ALLOWED_HOSTS` can be accessed
-- **Production deploy confirmation** — `env=production` requires explicit `y/N` prompt
-- **Destructive commands blocked** — `sudo` and `rm -rf /` are rejected
-- **File backups** — `write_file` always creates `.kcode.bak` before overwriting
-- **Session history caps** — Only last 40 messages persisted to disk
-- **Paste mode** — `/paste` provides safe multi-line input without shell injection risks
+- **Default Read-Only in Headless Mode** — Modifying tools (`write_file`, `replace_in_file`, `apply_patch`, `run_cmd`, `ssh_exec`, `deploy_site`) are blocked unless `--yes` / `-y` is explicitly passed.
+- **Interactive Tool Approval** — Dangerous tools require explicit `y/N` confirmation before execution in REPL mode.
+- **Shell Guardrails** — Destructive patterns (`rm -rf`, `sudo`, `mkfs`, `dd`, `chmod 777`, `git reset --hard`, `git push --force`, fork bombs) are blocked via regex.
+- **SSH Host Whitelist & Sanitization** — Only hosts listed in `SSH_ALLOWED_HOSTS` can be accessed; service names in `tail_logs` are strictly sanitized.
+- **Production Deploy Confirmation** — `deploy_site` requires explicit `y/N` prompt.
+- **Automatic File Backups** — `write_file` and `replace_in_file` always create `.kcode.bak` before overwriting.
+- **Secret Protection** — `.env` is strictly ignored in `.gitignore`; zero hardcoded credentials.
+- **Paste Mode** — `/paste` isolates multi-line input from shell injection.
 
 ---
 
@@ -394,8 +354,6 @@ skills/my-skill/
 └── SKILL.md
 ```
 
-**SKILL.md format:**
-
 ```markdown
 ---
 name: my-skill
@@ -405,17 +363,20 @@ description: What this skill does
 # My Skill
 
 Instructions for the AI when this skill is active.
-Include rules, templates, guidelines, etc.
 ```
 
-Then activate with `/skill my-skill` in the CLI.
+Activate with `/skill my-skill` in the CLI, or generate one using `/skill skill-creator`.
 
-You can also use the built-in `skill-creator` meta-skill to generate new skills:
+---
 
-```
-/skill skill-creator
-Create a skill for optimizing database queries
-```
+## 🙏 Credits & Third-Party Attributions
+
+`kcode` stands on the shoulders of open-source projects and community contributions:
+
+- **Reversa Framework** — Created by **Sandeco** ([Official Docs](https://sandeco.github.io/reversa/) · [GitHub](https://github.com/sandeco/reversa) · [arXiv Paper](https://arxiv.org/abs/2605.18684)). Integrated for spec-driven legacy reverse engineering (MIT License).
+- **Google Gemini Demolab Skills** — `gemini-frontend-design` and `deep-research` from [google-gemini/demolab](https://github.com/google-gemini/demolab) (Apache-2.0 License).
+- **Agent Skills Open Standard** — Specification by [agentskills.io](https://agentskills.io/).
+- **Community Skills** — `karpathy-guidelines` (inspired by Andrej Karpathy, MIT), `vercel-react-best-practices` (Vercel), `remotion-best-practices` (Remotion), and Azure Cloud skills (Microsoft).
 
 ---
 
@@ -425,4 +386,4 @@ Create a skill for optimizing database queries
 
 ## 📄 License
 
-MIT
+MIT (with third-party skills retaining their respective Apache-2.0 / MIT licenses as noted above).

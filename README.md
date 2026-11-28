@@ -294,7 +294,7 @@ Located in `skills/` (and detected from `.claude/skills/` and `.agents/skills/`)
 
 ### Reversa Framework Agents (`.claude/skills/` & `.agents/skills/`)
 
-The [**Reversa**](https://sandeco.github.io/reversa/) framework created by **Sandeco** ([GitHub](https://github.com/sandeco/reversa)) is integrated via 11 specialized agents following the [Agent Skills spec](https://agentskills.io/):
+The [**Reversa**](https://sandeco.github.io/reversa/) framework created by **Sandeco Macedo** ([Site](https://sandeco.com.br) · [Canal do Sandeco](https://www.youtube.com/@canalsandeco) · [GitHub](https://github.com/sandeco/reversa)) is integrated via 11 specialized agents following the [Agent Skills spec](https://agentskills.io/):
 
 | Agent | Role |
 |---|---|
@@ -373,7 +373,7 @@ Activate with `/skill my-skill` in the CLI, or generate one using `/skill skill-
 
 `kcode` stands on the shoulders of open-source projects and community contributions:
 
-- **Reversa Framework** — Created by **Sandeco** ([Official Docs](https://sandeco.github.io/reversa/) · [GitHub](https://github.com/sandeco/reversa) · [arXiv Paper](https://arxiv.org/abs/2605.18684)). Integrated for spec-driven legacy reverse engineering (MIT License).
+- **Reversa Framework** — Created by **Sandeco Macedo** ([Canal do Sandeco](https://www.youtube.com/@canalsandeco) · [sandeco.com.br](https://sandeco.com.br) · [Official Docs](https://sandeco.github.io/reversa/) · [GitHub](https://github.com/sandeco/reversa) · [arXiv Paper](https://arxiv.org/abs/2605.18684)). Integrated for spec-driven legacy reverse engineering (MIT License).
 - **Google Gemini Demolab Skills** — `gemini-frontend-design` and `deep-research` from [google-gemini/demolab](https://github.com/google-gemini/demolab) (Apache-2.0 License).
 - **Agent Skills Open Standard** — Specification by [agentskills.io](https://agentskills.io/).
 - **Community Skills** — `karpathy-guidelines` (inspired by Andrej Karpathy, MIT), `vercel-react-best-practices` (Vercel), `remotion-best-practices` (Remotion), and Azure Cloud skills (Microsoft).
